@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="sk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>3D Finger Touch Mobile</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin:0; background:#080b12; color:#f4f7ff; font-family:system-ui, sans-serif; }
+  header { padding:14px 16px 8px; text-align:center; }
+  h1 { margin:0; font-size:22px; }
+  #status { color:#aab5ca; font-size:13px; margin-top:5px; }
+  main { width:min(100%,760px); margin:auto; padding:8px 12px 20px; }
+  .stage { position:relative; width:100%; aspect-ratio:3/4; max-height:72vh; margin:auto; background:#111827; border:1px solid #293247; border-radius:18px; overflow:hidden; }
+  video, canvas { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; transform:scaleX(-1); }
+  .panel { display:flex; gap:10px; margin-top:12px; }
+  .stat { flex:1; min-width:0; background:#141b29; border:1px solid #293247; border-radius:14px; padding:12px; }
+  .label { color:#9eabc2; font-size:12px; }
+  .value { font-size:23px; font-weight:700; margin-top:3px; }
+  button { border:0; border-radius:12px; background:#e9efff; color:#101522; font-weight:700; padding:13px 16px; font-size:15px; }
+  button:disabled { opacity:.5; }
+  .actions { display:flex; gap:10px; margin-top:12px; }
+  .actions button { flex:1; }
+  .hint { color:#9eabc2; font-size:12px; line-height:1.45; margin:12px 3px; }
+  #touchState { color:#cbd5e1; }
+  #touchState.active { color:#fff; text-shadow:0 0 12px white; }
+</style>
+</head>
+<body>
+<header>
+  <h1>3D Finger Touch</h1>
+  <div id="status">Pripravujem rozpoznávanie ruky…</div>
+</header>
+<main>
+  <div class="stage">
+    <video id="video" playsinline autoplay muted></video>
+    <canvas id="canvas"></canvas>
+  </div>
+  <div class="panel">
+    <div class="stat"><div class="label">3D vzdialenosť</div><div class="value" id="distance">—</div></div>
+    <div class="stat"><div class="label">Stav prstov</div><div class="value" id="touchState">Čakám</div></div>
+  </div>
+  <div class="actions">
+    <button id="start">Spustiť kameru</button>
+    <button id="switch">Prepnúť kameru</button>
+  </div>
+  <p class="hint">Daj ruku pred kameru. Kruh je medzi koncom palca a ukazováka. Rozsvieti sa, keď sa prsty dostanú blízko seba. Vzdialenosť je odhad z 3D modelu ruky, nie presné meranie pravítkom.</p>
+</main>
+<script type="module">
+import { FilesetResolver, HandLandmarker } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.22";
+const video = document.getElementById("video");
+const canvas = document.getElementById("canvas");
+const ctx = canvas.getContext("2d");
+const statusEl = document.getElementById("status");
+const distanceEl = document.getElementById("distance");
+const touchEl = document.getElementById("touchState");
+const startBtn = document.getElementById("start");
+const switchBtn = document.getElementById("switch");
+let landmarker, stream, facing = "user", running = false, touching = false, lastVideoTime = -1;
+
+const connections = [
+ [0,1],[1,2],[2,3],[3,4], [0,5],[5,6],[6,7],[7,8],
+ [5,9],[9,10],[10,11],[11,12], [9,13],[13,14],[14,15],[15,16],
+ [13,17],[17,18],[18,19],[19,20],[0,17]
+];
+async function setup() {
+  statusEl.textContent = "Načítavam model…";
+  const vision = await FilesetResolver.forVisionTasks("https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.22/wasm");
+  landmarker = await HandLandmarker.createFromOptions(vision, {
+    baseOptions: { modelAssetPath: "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task", delegate: "GPU" },
+    runningMode: "VIDEO", numHands: 1
+  });
+  statusEl.textContent = "Model pripravený. Stlač Spustiť kameru.";
+}
+async function camera() {
+  if (stream) stream.getTracks().forEach(t => t.stop());
+  stream = await navigator.mediaDevices.getUserMedia({video:{facingMode:facing, width:{ideal:1280}, height:{ideal:720}}, audio:false});
+  video.srcObject = stream;
+  await video.play();
+  running = true;
+  startBtn.textContent = "Kamera beží";
+  startBtn.disabled = true;
+  statusEl.textContent = "Sledujem ruku…";
+  requestAnimationFrame(loop);
+}
+function drawHand(points, active, a, b) {
+  ctx.lineWidth = 3;
+  ctx.strokeStyle = "rgba(110,220,255,.9)";
+  for (const [i,j] of connections) {
+    ctx.beginPath(); ctx.moveTo(points[i].x*canvas.width, points[i].y*canvas.height);
+    ctx.lineTo(points[j].x*canvas.width, points[j].y*canvas.height); ctx.stroke();
+  }
+  for (let i=0;i<points.length;i++) {
+    ctx.beginPath(); ctx.arc(points[i].x*canvas.width, points[i].y*canvas.height, i===4||i===8?6:4, 0, Math.PI*2);
+    ctx.fillStyle = (i===4||i===8) ? "#ffffff" : "#38bdf8"; ctx.fill();
+    ctx.strokeStyle="#07111f"; ctx.lineWidth=1.5; ctx.stroke();
+  }
+  const x=(a.x+b.x)/2*canvas.width, y=(a.y+b.y)/2*canvas.height;
+  const dx=(a.x-b.x)*canvas.width, dy=(a.y-b.y)*canvas.height;
+  const r=Math.max(15, Math.min(42, Math.hypot(dx,dy)*0.22));
+  ctx.save();
+  ctx.beginPath(); ctx.arc(x,y,r,0,Math.PI*2);
+  ctx.lineWidth=4;
+  ctx.strokeStyle=active ? "#ffffff" : "rgba(255,255,255,.9)";
+  ctx.shadowColor="#ffffff"; ctx.shadowBlur=active?28:0;
+  ctx.stroke();
+  if (active) {
+    ctx.beginPath(); ctx.arc(x,y,Math.max(4,r*.24),0,Math.PI*2);
+    ctx.fillStyle="#fff"; ctx.shadowBlur=32; ctx.fill();
+  } else {
+    ctx.beginPath(); ctx.arc(x,y,3,0,Math.PI*2); ctx.fillStyle="rgba(255,255,255,.8)"; ctx.fill();
+  }
+  ctx.restore();
+}
+function loop() {
+  if (!running) return;
+  if (video.readyState >= 2 && video.currentTime !== lastVideoTime) {
+    lastVideoTime = video.currentTime;
+    canvas.width = video.videoWidth; canvas.height = video.videoHeight;
+    ctx.clearRect(0,0,canvas.width,canvas.height);
+    const result = landmarker.detectForVideo(video, performance.now());
+    if (result.landmarks?.length) {
+      const p=result.landmarks[0];
+      const thumb=p[4], index=p[8];
+      const w=result.worldLandmarks?.[0];
+      let d;
+      if (w) {
+        const dx=w[4].x-w[8].x, dy=w[4].y-w[8].y, dz=w[4].z-w[8].z;
+        d=Math.sqrt(dx*dx+dy*dy+dz*dz);
+      }
+      if (d !== undefined) {
+        if (!touching && d < 0.035) touching=true;
+        if (touching && d > 0.045) touching=false;
+        distanceEl.textContent=(d*100).toFixed(1)+" cm*";
+      } else distanceEl.textContent="—";
+      touchEl.textContent=touching?"DOTYK!":"Oddelené";
+      touchEl.classList.toggle("active",touching);
+      drawHand(p,touching,thumb,index);
+    } else {
+      distanceEl.textContent="—"; touchEl.textContent="Ruka nenájdená";
+      touchEl.classList.remove("active");
+    }
+  }
+  requestAnimationFrame(loop);
+}
+startBtn.addEventListener("click", async()=>{
+  try { if(!landmarker) await setup(); await camera(); }
+  catch(e) { statusEl.textContent="Chyba: "+e.message; }
+});
+switchBtn.addEventListener("click", async()=>{
+  if (!landmarker) { statusEl.textContent="Najprv spusti kameru."; return; }
+  try { await camera(); } catch(e) { statusEl.textContent="Kamera: "+e.message; }
+});
+setup().catch(e=>statusEl.textContent="Model sa nepodarilo načítať: "+e.message);
+</script>
+</body>
+</html>
